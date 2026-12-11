@@ -1,44 +1,138 @@
 # adplug
-[![Build Status](https://travis-ci.org/b3dgs/adplug.svg)](https://travis-ci.org/b3dgs/adplug) [![License: GPL v3](https://img.shields.io/badge/License-GPL%20v3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
-Special edition of AdPlug dedicated to LionEngine adplug module (https://github.com/b3dgs/lionengine).
+[![Build](https://github.com/b3dgs/adplug/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/b3dgs/adplug/actions/workflows/build.yml)
+[![License: GPL v3](https://img.shields.io/badge/License-GPL%20v3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
-Only necessary code kept, provided with two Eclipse profiles (Windows + MinGW & Linux).
+A small decoder of AdLib music to 16-bit stereo PCM, built on [AdPlug](https://github.com/adplug/adplug), for Java
+on desktop and Android. It holds:
 
-PortAudio used for wave output (Winmm for Windows & ALSA for Linux).
+- the sources of AdPlug a decoder needs (the players of every format, two OPL emulators) and of
+  [libbinio](https://github.com/adplug/libbinio), pinned at one release each;
+- a C decoder API without any audio output and without file access
+  ([`native/include/adplug_decoder.h`](native/include/adplug_decoder.h));
+- its JNI binding, the Java class `com.b3dgs.adplug.AdPlug`;
+- the build of the native library for Linux (x64, arm64), macOS (universal), Windows (x64) and Android
+  (arm64-v8a, armeabi-v7a, x86_64), published to Maven Central.
 
-## Forked from AdPlug (https://github.com/adplug/adplug)
-A free AdLib sound player library
-Copyright (C) 1999 - 2017 Simon Peter, et al.
+It reads every format of AdPlug 2.4: LDS (LOUDNESS Sound System), D00 (EdLib), RAD, A2M, DRO, IMF, KSM, ROL, MUS,
+CMF, HSC, S3M, VGM and the others listed by `src/adplug.cpp` of AdPlug. It plays nothing itself: the caller sends
+the PCM to its own audio output. [LionEngine](https://github.com/b3dgs/lionengine) uses it through its
+`lionengine-audio-codec-adplug` module.
 
-Website: http://adplug.github.io/
+## Use
 
-Description:
-------------
-AdPlug is a free, multi-platform, hardware independent AdLib sound
-player library, mainly written in C++. AdPlug plays sound data,
-originally created for the AdLib (OPL2/3) audio board, on top of an
-OPL2/3 emulator or by using the real hardware. No OPL2/3 chips are
-required for playback.
+Maven coordinates: `com.b3dgs:adplug` (Java 11 or later), plus the native library of each target platform:
 
-The emulator license issue:
----------------------------
-AdPlug now uses WoodyOPL, the LGPL-licenced OPL emulator from the DOSBox
-team.
+| Platform | Classifier |
+|---|---|
+| Linux x64 (glibc 2.28 or later) | `natives-linux` |
+| Linux arm64 (glibc 2.28 or later) | `natives-linux-arm64` |
+| macOS 11 or later (x64 and arm64) | `natives-macos` |
+| Windows x64 | `natives-windows` |
+| Android (API 26 or later) | `android`, type `aar` (holds the Java classes too) |
 
-Previously, AdPlug used MAME's fmopl OPL2 emulator. While this distribution
-includes an old LGPL'd version of the emulator, which was developed by
-Tatsuyuki Satoh alone, who relicensed this version under the LGPL, there is
-a patch available in the `mame` branch of the GitHub repository
-that replaces the old version by the latest version from the MAME source
-distribution. The new version features improved emulation quality, but is
-licensed under the MAME license, which restricts commercial redistribution.
+```xml
+<dependency>
+    <groupId>com.b3dgs</groupId>
+    <artifactId>adplug</artifactId>
+    <version>2.0.0</version>
+</dependency>
+<dependency>
+    <groupId>com.b3dgs</groupId>
+    <artifactId>adplug</artifactId>
+    <version>2.0.0</version>
+    <classifier>natives-linux</classifier>
+    <scope>runtime</scope>
+</dependency>
+```
 
-The same goes for the OPL3 emulator, which requires the new version of
-the OPL2 emulator to build.
+```groovy
+// Android (Gradle)
+implementation 'com.b3dgs:adplug:2.0.0:android@aar'
+```
 
-Later versions of MAME are released under the GPL, so this patch could be
-updated to use that instead, however this is probably not necessary given
-the high quality of the WoodyOPL emulator.
+On desktop the library is extracted from the natives JAR once, to
+`${java.io.tmpdir}/b3dgs-adplug-<version>-<platform>/`. The system property `com.b3dgs.adplug.library` gives the
+path of a library to load instead. On Android the AAR puts it in the APK and `System.loadLibrary` loads it.
 
-	- Simon Peter <dn.tlp@gmx.net>
+```java
+byte[] data = Files.readAllBytes(Path.of("music.lds"));
+try (AdPlug music = AdPlug.open("music.lds", data, 44100))   // the name gives the format
+{
+    music.play(1);                                           // subsongs are 1 to getSubsongs()
+    short[] pcm = new short[1024 * AdPlug.CHANNELS];
+    int frames;
+    while ((frames = music.read(pcm, 0, 1024)) > 0)
+    {
+        // pcm holds frames * 2 samples, interleaved left and right
+    }
+}
+```
+
+- `open(name, data, rate)` reads the music from memory; the rate is 8000 to 96000 Hz. AdPlug detects some formats
+  by the extension of the name only (LDS, KSM, D00 version 0 and 1, ...): give the real file name.
+  The players of the extension are tried first, then all the others. A music whose player reads past the end of
+  its file (or of a companion file) is refused as truncated, where AdPlug alone would read zeros: pad such a file
+  with zeros to play it.
+- `open(name, data, companions, rate, emulator)` gives the files some formats read besides the music, by name, case
+  ignored: `insts.dat` for KSM, `standard.bnk` (or the bank the song names) for ROL, the `.snd` or `.bnk` of MUS
+  and IMS, `patch.003` for Sierra MIDI. It also chooses the emulator: `EMULATOR_NUKED` (Nuked OPL3, the default:
+  the most accurate, about 2 % of a desktop core at 44,100 Hz) or `EMULATOR_WOODY` (DOSBox Woody OPL, about three
+  times lighter).
+- The first subsong is playing after opening. `play(subsong)` starts a subsong from its beginning.
+- `read` returns fewer frames than asked only at the end of the subsong, then 0: when its player reports the end of
+  the song (most songs would then loop to their start, which is not played), or after `MAX_LENGTH`, 10 minutes.
+  It throws `IOException` on a player failure.
+- `getExtensions()` lists the extensions of the formats AdPlug plays (lowercase, without dot), for example to
+  register one decoder per extension. A `.vgz` file is read only if it is not compressed: the library has no zlib.
+- `getFrames(subsong)` gives the length of one play in frames, by running the player without sound.
+- An instance is not thread safe; distinct instances can decode in parallel.
+
+The C API is the same (`adplug_decoder_open`, `_play`, `_read`, `_frames`, `_close`, `_extensions`, ...) for use without Java.
+
+## Build
+
+Needs CMake 3.16, a C99 and C++11 compiler and a JDK (for `jni.h`); Maven 3.9 and JDK 17 or later for the Java part.
+
+```sh
+scripts/build-native.sh natives/linux-x64                      # build/libadplug.so, runs the C test
+mvn -B verify                                                   # Java tests on build/libadplug.so
+```
+
+- Options: `-DADPLUG_JNI=OFF` (C library only), `-DADPLUG_TESTS=OFF`.
+- Android: add `-DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake -DANDROID_ABI=<abi>
+  -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static`.
+- On macOS use `mvn -B verify -Pmacos`, on Windows `-Pwindows`, or give `-Dadplug.library=<path>`.
+- `mvn -B package -Pnatives -Dnatives.dir=<folder>` packages the natives JARs, the AAR and the native sources
+  from `<folder>/linux-x64/`, `linux-arm64/`, `macos/`, `windows-x64/` and `android/<abi>/`, as CI lays them out.
+- The C++ runtime is linked statically everywhere but macOS: the library needs only the C and math libraries.
+
+The test music (`src/test/resources/com/b3dgs/adplug`) is written by `tools/make-test-tunes.py` from OPL register
+values of this project: no third-party music file is part of the repository.
+
+## Update AdPlug
+
+The sources under [`third_party/adplug`](third_party/adplug) and [`third_party/libbinio`](third_party/libbinio) are
+the files of one release of each, unchanged, listed by [`scripts/import-adplug.sh`](scripts/import-adplug.sh); each
+`REVISION` file holds the tag and its commit. To move to other releases (needs git):
+
+```sh
+scripts/import-adplug.sh adplug-<version> libbinio-<version>
+```
+
+Then build, run both test suites, and add a new player source to `CMakeLists.txt` if AdPlug added one.
+
+## Release
+
+CI builds every platform on each push and pull request. A push to `master` publishes a snapshot, a tag `vX.Y.Z`
+publishes that release, both to Maven Central and signed. The secrets, shared by the b3dgs organization, are
+`MAVEN_USERNAME` and `MAVEN_PASSWORD` (a Central Portal token), `GPG_B64` (the signing key) and `GPG_PASSPHRASE`.
+Without them CI only builds.
+
+## License
+
+GPL-3.0-or-later. AdPlug (Simon Peter and its other authors, see
+[`third_party/adplug/AUTHORS`](third_party/adplug/AUTHORS)) and libbinio are LGPL-2.1-or-later, which this
+combined work takes under the GPL-3.0. Two files AdPlug ships carry other notices: `depack.c`, the aPLib depacker
+of Joergen Ibsen (used for packed A2M songs), and `unlzh.c`, derived from the public domain `ar002` of Haruhiko
+Okumura.
