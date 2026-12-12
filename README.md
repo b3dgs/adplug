@@ -1,6 +1,6 @@
 # adplug
 
-[![Build](https://github.com/b3dgs/adplug/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/b3dgs/adplug/actions/workflows/build.yml)
+[![Build](https://github.com/b3dgs/adplug/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/b3dgs/adplug/actions/workflows/build.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPL%20v3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
 A small decoder of AdLib music to 16-bit stereo PCM, built on [AdPlug](https://github.com/adplug/adplug), for Java
@@ -124,7 +124,7 @@ Then build, run both test suites, and add a new player source to `CMakeLists.txt
 
 ## Release
 
-CI builds every platform on each push and pull request. A push to `master` publishes a snapshot, a tag `vX.Y.Z`
+CI builds every platform on each push and pull request. A push to `main` publishes a snapshot, a tag `vX.Y.Z`
 publishes that release, both to Maven Central and signed. The secrets, shared by the b3dgs organization, are
 `MAVEN_USERNAME` and `MAVEN_PASSWORD` (a Central Portal token), `GPG_B64` (the signing key) and `GPG_PASSPHRASE`.
 Without them CI only builds.
