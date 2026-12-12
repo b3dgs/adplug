@@ -106,15 +106,15 @@ std::string baseName(const std::string & path)
 struct MemoryFile
 {
     std::string key;
-    /** Mutable: binisstream takes a non const pointer, but only reads. */
-    mutable std::vector<unsigned char> bytes;
+    std::vector<unsigned char> bytes;
 };
 
 /** Serves the files given to the decoder to the players, by name, letter case and folders ignored. */
 class MemoryProvider: public CFileProvider
 {
 public:
-    explicit MemoryProvider(const std::vector<MemoryFile> & files) : files(files)
+    // Not const: binisstream takes a non const pointer (it only reads), and open() is const.
+    explicit MemoryProvider(std::vector<MemoryFile> & files) : files(files)
     {
     }
 
@@ -122,7 +122,7 @@ public:
     binistream * open(std::string name) const override // NOSONAR
     {
         const std::string key = lower(baseName(name));
-        for (const MemoryFile & file : files)
+        for (MemoryFile & file : files)
         {
             if (file.key == key)
             {
@@ -157,7 +157,7 @@ public:
     }
 
 private:
-    const std::vector<MemoryFile> & files;
+    std::vector<MemoryFile> & files;
     /** A closed file was read past its end. */
     mutable std::atomic<bool> pastEnd{false};
 };
