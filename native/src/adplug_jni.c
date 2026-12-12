@@ -46,12 +46,10 @@ static adplug_decoder_t * from(jlong handle)
 }
 
 /* Releases the names and bytes taken from the Java arrays, the first count of them. */
-static void release(JNIEnv * env, jobjectArray names, jobjectArray datas, adplug_decoder_file_t * files,
+static void release(JNIEnv * env, jobjectArray names, jobjectArray datas, const adplug_decoder_file_t * files,
                     int count)
 {
-    int i;
-
-    for (i = 0; i < count; i++)
+    for (int i = 0; i < count; i++)
     {
         jstring name = (jstring) (*env)->GetObjectArrayElement(env, names, i);
         jbyteArray data = (jbyteArray) (*env)->GetObjectArrayElement(env, datas, i);
@@ -62,7 +60,7 @@ static void release(JNIEnv * env, jobjectArray names, jobjectArray datas, adplug
         }
         if (files[i].data != NULL && data != NULL)
         {
-            (*env)->ReleaseByteArrayElements(env, data, (jbyte *) files[i].data, JNI_ABORT);
+            (*env)->ReleaseByteArrayElements(env, data, (jbyte *) files[i].data, JNI_ABORT); /* NOSONAR: the JNI API takes a non const pointer. */
         }
         (*env)->DeleteLocalRef(env, name);
         (*env)->DeleteLocalRef(env, data);
@@ -77,7 +75,6 @@ JNIEXPORT jlong JNICALL Java_com_b3dgs_adplug_AdPlug_nativeOpen(JNIEnv * env, jc
     adplug_decoder_t * decoder;
     jsize count;
     int taken = 0;
-    int i;
 
     (void) cls;
     count = (*env)->GetArrayLength(env, names);
@@ -87,7 +84,7 @@ JNIEXPORT jlong JNICALL Java_com_b3dgs_adplug_AdPlug_nativeOpen(JNIEnv * env, jc
         return 0;
     }
     memset(files, 0, sizeof(files));
-    for (i = 0; i < count; i++)
+    for (int i = 0; i < count; i++)
     {
         jstring name = (jstring) (*env)->GetObjectArrayElement(env, names, i);
         jbyteArray data = (jbyteArray) (*env)->GetObjectArrayElement(env, datas, i);
