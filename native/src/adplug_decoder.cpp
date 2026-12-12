@@ -35,11 +35,14 @@ extern "C" {
 #include <nukedopl.h>
 }
 
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <cctype>
 #include <exception>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <set>
@@ -82,12 +85,11 @@ std::mutex & emulatorLock()
 std::string lower(const std::string & text)
 {
     std::string result(text);
-    for (std::string::size_type i = 0; i < result.size(); i++)
+    for (char & c : result)
     {
-        const char c = result[i];
         if (c >= 'A' && c <= 'Z')
         {
-            result[i] = static_cast<char>(c - 'A' + 'a');
+            c = static_cast<char>(c - 'A' + 'a');
         }
     }
     return result;
@@ -104,7 +106,8 @@ std::string baseName(const std::string & path)
 struct MemoryFile
 {
     std::string key;
-    std::vector<unsigned char> bytes;
+    /** Mutable: binisstream takes a non const pointer, but only reads. */
+    mutable std::vector<unsigned char> bytes;
 };
 
 /** Serves the files given to the decoder to the players, by name, letter case and folders ignored. */
@@ -115,22 +118,21 @@ public:
     {
     }
 
-    binistream * open(std::string name) const override
+    // The signature is the one of CFileProvider, and the stream is owned by AdPlug, which gives it back to close().
+    binistream * open(std::string name) const override // NOSONAR
     {
         const std::string key = lower(baseName(name));
-        for (std::vector<MemoryFile>::const_iterator file = files.begin(); file != files.end(); ++file)
+        for (const MemoryFile & file : files)
         {
-            if (file->key == key)
+            if (file.key == key)
             {
-                // binisstream only reads: the cast keeps the bytes unchanged.
-                binisstream * stream = new binisstream(const_cast<unsigned char *>(&file->bytes[0]),
-                                                       static_cast<unsigned long>(file->bytes.size()));
+                auto * stream = new binisstream(&file.bytes[0], static_cast<unsigned long>(file.bytes.size())); // NOSONAR
                 stream->setFlag(binio::BigEndian, false);
                 stream->setFlag(binio::FloatIEEE);
                 return stream;
             }
         }
-        return 0;
+        return nullptr;
     }
 
     void close(binistream * stream) const override
@@ -139,7 +141,7 @@ public:
         {
             pastEnd = true;
         }
-        delete stream;
+        delete stream; // NOSONAR
     }
 
     /** Forgets the reads past the end, before a player loads. */
@@ -157,8 +159,21 @@ public:
 private:
     const std::vector<MemoryFile> & files;
     /** A closed file was read past its end. */
-    mutable bool pastEnd = false;
+    mutable std::atomic<bool> pastEnd{false};
 };
+
+/** Tells if a player handles the extension of a file name. */
+bool handlesExtension(const CPlayerDesc & desc, const std::string & name)
+{
+    for (unsigned int i = 0; desc.get_extension(i) != nullptr; i++)
+    {
+        if (CFileProvider::extension(name, desc.get_extension(i)))
+        {
+            return true;
+        }
+    }
+    return false;
+}
 
 /**
  * Loads a music as CAdPlug::factory does (the players of the extension first, then all of them), but
@@ -168,22 +183,22 @@ private:
  * @param opl the emulator.
  * @param provider the files.
  * @param truncated set to true when the player that loaded the music read past an end.
- * @return the player, 0 when none loads the music or it is truncated.
+ * @return the player, null when none loads the music or it is truncated.
  */
-CPlayer * loadPlayer(const std::string & name, Copl * opl, const MemoryProvider & provider, bool & truncated)
+std::unique_ptr<CPlayer> loadPlayer(const std::string & name, Copl * opl, const MemoryProvider & provider,
+                                    bool & truncated)
 {
     truncated = false;
     for (int pass = 0; pass < 2; pass++)
     {
-        for (CPlayers::const_iterator desc = CAdPlug::players.begin(); desc != CAdPlug::players.end(); ++desc)
+        for (const CPlayerDesc * desc : CAdPlug::players)
         {
-            bool candidate = pass == 1;
-            for (unsigned int i = 0; !candidate && (*desc)->get_extension(i) != 0; i++)
+            if (pass == 0 && !handlesExtension(*desc, name))
             {
-                candidate = provider.extension(name, (*desc)->get_extension(i));
+                continue;
             }
-            CPlayer * player = candidate ? (*desc)->factory(opl) : 0;
-            if (player == 0)
+            std::unique_ptr<CPlayer> player(desc->factory(opl));
+            if (!player)
             {
                 continue;
             }
@@ -193,19 +208,18 @@ CPlayer * loadPlayer(const std::string & name, Copl * opl, const MemoryProvider 
             {
                 return player;
             }
-            delete player;
             if (loaded)
             {
                 truncated = true;
-                return 0;
+                return nullptr;
             }
         }
     }
-    return 0;
+    return nullptr;
 }
 
 /** Nuked OPL3 at the output rate, resampled by Nuked itself. */
-class NukedOpl: public Copl
+class NukedOpl final : public Copl
 {
 public:
     explicit NukedOpl(int rate) : rate(rate)
@@ -246,10 +260,10 @@ private:
  * rate and its work buffers in globals: every instance runs at the same rate, and every call holds the
  * emulator lock.
  */
-class WoodyOpl: public Copl
+class WoodyOpl final : public Copl
 {
 public:
-    explicit WoodyOpl(int rate) : step(static_cast<double>(OPL_RATE) / rate), block(WOODY_BLOCK * 2)
+    explicit WoodyOpl(int rate) : step(static_cast<double>(OPL_RATE) / rate)
     {
         currType = TYPE_OPL3;
         init();
@@ -271,8 +285,8 @@ public:
         position = 0;
         available = 0;
         phase = 0.0;
-        previous[0] = previous[1] = 0;
-        current[0] = current[1] = 0;
+        previous.fill(0);
+        current.fill(0);
         // The first output frame is the first native frame.
         next();
         previous[0] = current[0];
@@ -316,12 +330,12 @@ private:
 
     OPLChipClass chip;
     double step;
-    double phase;
-    std::vector<Bit16s> block;
-    int position;
-    int available;
-    int previous[2];
-    int current[2];
+    double phase = 0.0;
+    std::vector<Bit16s> block = std::vector<Bit16s>(WOODY_BLOCK * 2);
+    int position = 0;
+    int available = 0;
+    std::array<int, 2> previous{{0, 0}};
+    std::array<int, 2> current{{0, 0}};
 };
 
 /** Tells if a replay rate can be played. */
@@ -330,9 +344,60 @@ bool validRefresh(float refresh)
     return std::isfinite(refresh) && refresh >= REFRESH_MIN && refresh <= REFRESH_MAX;
 }
 
+/** Adds the extensions of a player, in lower case and without the dot, to a set. */
+void addExtensions(const CPlayerDesc & desc, std::set<std::string> & extensions)
+{
+    for (unsigned int i = 0; desc.get_extension(i) != nullptr; i++)
+    {
+        std::string extension(desc.get_extension(i));
+        if (!extension.empty() && extension[0] == '.')
+        {
+            extension.erase(0, 1);
+        }
+        for (char & c : extension)
+        {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        if (!extension.empty())
+        {
+            extensions.insert(extension);
+        }
+    }
+}
+
+/** The extensions of all the players, in lower case, without the dot, separated by a space. */
+std::string joinExtensions()
+{
+    std::set<std::string> extensions;
+    for (const CPlayerDesc * desc : CAdPlug::players)
+    {
+        addExtensions(*desc, extensions);
+    }
+    std::string joined;
+    for (const std::string & extension : extensions)
+    {
+        if (!joined.empty())
+        {
+            joined += ' ';
+        }
+        joined += extension;
+    }
+    return joined;
+}
+
+/** Clamps the number of subsongs of a player to [1, INT_MAX]. */
+int clampSubsongs(unsigned int subsongs)
+{
+    if (subsongs < 1)
+    {
+        return 1;
+    }
+    return subsongs > 0x7fffffffU ? 0x7fffffff : static_cast<int>(subsongs);
+}
+
 void copyError(const std::string & message, char * error, int size)
 {
-    if (error != 0 && size > 0)
+    if (error != nullptr && size > 0)
     {
         std::snprintf(error, static_cast<size_t>(size), "%s", message.c_str());
     }
@@ -345,41 +410,37 @@ struct adplug_decoder
     std::vector<MemoryFile> files;
     MemoryProvider provider;
     std::string name;
-    int rate;
-    int emulator;
-    Copl * opl;
-    CPlayer * player;
+    int rate = 0;
+    int emulator = 0;
+    // The player is destroyed before the emulator it plays on: the reverse of the order of declaration.
+    std::unique_ptr<Copl> opl;
+    std::unique_ptr<CPlayer> player;
     std::string format;
     std::string error;
-    int subsongs;
+    int subsongs = 1;
     /** Longest play in frames. */
-    int64_t limit;
+    int64_t limit = 0;
     /** Frames of the current tick still to render. */
-    int64_t pending;
+    int64_t pending = 0;
     /** Frames played of the current subsong. */
-    int64_t played;
+    int64_t played = 0;
     /** Fraction of a frame carried from tick to tick. */
-    double carry;
-    bool ended;
+    double carry = 0.0;
+    bool ended = true;
 
-    adplug_decoder() :
-        provider(files), rate(0), emulator(0), opl(0), player(0), subsongs(1), limit(0), pending(0), played(0),
-        carry(0.0), ended(true)
+    adplug_decoder() : provider(files)
     {
     }
 
-    ~adplug_decoder()
-    {
-        delete player;
-        delete opl;
-    }
+    adplug_decoder(const adplug_decoder &) = delete;
+    adplug_decoder & operator=(const adplug_decoder &) = delete;
 
     /**
      * Runs one tick of a player: its next frames.
      *
      * @return the frames of the tick (may be 0), -1 at the end, -2 on an invalid replay rate.
      */
-    int64_t tick(CPlayer * target, double & fraction, int64_t done)
+    int64_t tick(CPlayer * target, double & fraction, int64_t done) const
     {
         if (done >= limit || !target->update())
         {
@@ -391,7 +452,7 @@ struct adplug_decoder
             return -2;
         }
         fraction += static_cast<double>(rate) / refresh;
-        int64_t frames = static_cast<int64_t>(fraction);
+        auto frames = static_cast<int64_t>(fraction);
         fraction -= static_cast<double>(frames);
         if (frames > limit - done)
         {
@@ -402,11 +463,75 @@ struct adplug_decoder
 
     void refreshError(CPlayer * target)
     {
-        char text[96];
-        std::snprintf(text, sizeof(text), "invalid replay rate %g Hz", static_cast<double>(target->getrefresh()));
-        error = text;
+        std::array<char, 96> text;
+        std::snprintf(text.data(), text.size(), "invalid replay rate %g Hz", static_cast<double>(target->getrefresh()));
+        error = text.data();
+    }
+
+    /**
+     * Prepares the next tick of the current play.
+     *
+     * @return 0 when a tick is ready (it may have no frame), 1 at the end, -1 on an invalid replay rate.
+     */
+    int refill()
+    {
+        if (ended)
+        {
+            return 1;
+        }
+        const int64_t frames = tick(player.get(), carry, played);
+        if (frames == -2)
+        {
+            refreshError(player.get());
+            ended = true;
+            return -1;
+        }
+        if (frames < 0)
+        {
+            ended = true;
+            return 1;
+        }
+        pending = frames;
+        return 0;
     }
 };
+
+namespace
+{
+
+/**
+ * Copies the files given to the decoder.
+ *
+ * @return an empty text, or the reason a file is refused.
+ */
+std::string copyFiles(adplug_decoder_t & decoder, const adplug_decoder_file_t * files, int count)
+{
+    for (int i = 0; i < count; i++)
+    {
+        const adplug_decoder_file_t & file = files[i];
+        if (file.name == nullptr || file.data == nullptr || file.size < 1)
+        {
+            return "file without name or data";
+        }
+        const std::string name = baseName(file.name);
+        if (name.empty() || name.size() > ADPLUG_DECODER_MAX_NAME)
+        {
+            return "empty or too long file name";
+        }
+        MemoryFile copy;
+        copy.key = lower(name);
+        const auto * bytes = static_cast<const unsigned char *>(file.data);
+        copy.bytes.assign(bytes, bytes + file.size);
+        decoder.files.push_back(copy);
+        if (i == 0)
+        {
+            decoder.name = name;
+        }
+    }
+    return "";
+}
+
+} // namespace
 
 extern "C" {
 
@@ -414,85 +539,60 @@ ADPLUG_DECODER_API adplug_decoder_t * adplug_decoder_open(const adplug_decoder_f
                                                           int emulator, char * error, int error_size)
 {
     copyError("", error, error_size);
-    if (files == 0 || count < 1 || count > ADPLUG_DECODER_MAX_FILES)
+    if (files == nullptr || count < 1 || count > ADPLUG_DECODER_MAX_FILES)
     {
         copyError("files missing or more than 16", error, error_size);
-        return 0;
+        return nullptr;
     }
     if (rate < ADPLUG_DECODER_RATE_MIN || rate > ADPLUG_DECODER_RATE_MAX)
     {
         copyError("rate out of [8000, 96000]", error, error_size);
-        return 0;
+        return nullptr;
     }
     if (emulator != ADPLUG_DECODER_EMULATOR_NUKED && emulator != ADPLUG_DECODER_EMULATOR_WOODY)
     {
         copyError("unknown emulator", error, error_size);
-        return 0;
+        return nullptr;
     }
-    adplug_decoder_t * decoder = 0;
     try
     {
-        decoder = new adplug_decoder();
-        for (int i = 0; i < count; i++)
+        std::unique_ptr<adplug_decoder_t> decoder(new adplug_decoder_t()); // NOSONAR
+        const std::string refused = copyFiles(*decoder, files, count);
+        if (!refused.empty())
         {
-            const adplug_decoder_file_t & file = files[i];
-            if (file.name == 0 || file.data == 0 || file.size < 1)
-            {
-                copyError("file without name or data", error, error_size);
-                delete decoder;
-                return 0;
-            }
-            const std::string name = baseName(file.name);
-            if (name.empty() || name.size() > ADPLUG_DECODER_MAX_NAME)
-            {
-                copyError("empty or too long file name", error, error_size);
-                delete decoder;
-                return 0;
-            }
-            MemoryFile copy;
-            copy.key = lower(name);
-            const unsigned char * bytes = static_cast<const unsigned char *>(file.data);
-            copy.bytes.assign(bytes, bytes + file.size);
-            decoder->files.push_back(copy);
-            if (i == 0)
-            {
-                decoder->name = name;
-            }
+            copyError(refused, error, error_size);
+            return nullptr;
         }
         decoder->rate = rate;
         decoder->emulator = emulator;
         decoder->limit = static_cast<int64_t>(rate) * (ADPLUG_DECODER_MAX_LENGTH / 1000);
         if (emulator == ADPLUG_DECODER_EMULATOR_NUKED)
         {
-            decoder->opl = new NukedOpl(rate);
+            decoder->opl.reset(new NukedOpl(rate)); // NOSONAR
         }
         else
         {
-            decoder->opl = new WoodyOpl(rate);
+            decoder->opl.reset(new WoodyOpl(rate)); // NOSONAR
         }
         // A folder before the name: the players that build the path of a companion file from the
         // path of the music then always find a separator.
         bool truncated = false;
-        decoder->player = loadPlayer("/" + decoder->name, decoder->opl, decoder->provider, truncated);
-        if (decoder->player == 0)
+        decoder->player = loadPlayer("/" + decoder->name, decoder->opl.get(), decoder->provider, truncated);
+        if (!decoder->player)
         {
-            copyError((truncated ? "music truncated, its player reads past the end of a file: "
-                                 : "not a music AdPlug can play: ") + decoder->name,
-                      error,
-                      error_size);
-            delete decoder;
-            return 0;
+            const std::string reason = truncated ? "music truncated, its player reads past the end of a file: "
+                                                 : "not a music AdPlug can play: ";
+            copyError(reason + decoder->name, error, error_size);
+            return nullptr;
         }
         decoder->format = decoder->player->gettype();
-        const unsigned int subsongs = decoder->player->getsubsongs();
-        decoder->subsongs = subsongs < 1 ? 1 : (subsongs > 0x7fffffffU ? 0x7fffffff : static_cast<int>(subsongs));
-        if (adplug_decoder_play(decoder, 1) != 0)
+        decoder->subsongs = clampSubsongs(decoder->player->getsubsongs());
+        if (adplug_decoder_play(decoder.get(), 1) != 0)
         {
             copyError(decoder->error, error, error_size);
-            delete decoder;
-            return 0;
+            return nullptr;
         }
-        return decoder;
+        return decoder.release();
     }
     catch (const std::exception & exception)
     {
@@ -502,33 +602,32 @@ ADPLUG_DECODER_API adplug_decoder_t * adplug_decoder_open(const adplug_decoder_f
     {
         copyError("cannot open", error, error_size);
     }
-    delete decoder;
-    return 0;
+    return nullptr;
 }
 
 ADPLUG_DECODER_API int adplug_decoder_subsongs(const adplug_decoder_t * decoder)
 {
-    return decoder == 0 ? 0 : decoder->subsongs;
+    return decoder == nullptr ? 0 : decoder->subsongs;
 }
 
 ADPLUG_DECODER_API int adplug_decoder_rate(const adplug_decoder_t * decoder)
 {
-    return decoder == 0 ? 0 : decoder->rate;
+    return decoder == nullptr ? 0 : decoder->rate;
 }
 
 ADPLUG_DECODER_API int adplug_decoder_emulator(const adplug_decoder_t * decoder)
 {
-    return decoder == 0 ? 0 : decoder->emulator;
+    return decoder == nullptr ? 0 : decoder->emulator;
 }
 
 ADPLUG_DECODER_API const char * adplug_decoder_format(const adplug_decoder_t * decoder)
 {
-    return decoder == 0 ? "" : decoder->format.c_str();
+    return decoder == nullptr ? "" : decoder->format.c_str();
 }
 
 ADPLUG_DECODER_API int adplug_decoder_play(adplug_decoder_t * decoder, int subsong)
 {
-    if (decoder == 0)
+    if (decoder == nullptr)
     {
         return -1;
     }
@@ -561,7 +660,7 @@ ADPLUG_DECODER_API int adplug_decoder_play(adplug_decoder_t * decoder, int subso
 
 ADPLUG_DECODER_API int adplug_decoder_read(adplug_decoder_t * decoder, int16_t * out, int frames)
 {
-    if (decoder == 0 || out == 0 || frames < 0)
+    if (decoder == nullptr || out == nullptr || frames < 0)
     {
         return -1;
     }
@@ -572,23 +671,15 @@ ADPLUG_DECODER_API int adplug_decoder_read(adplug_decoder_t * decoder, int16_t *
         {
             if (decoder->pending == 0)
             {
-                if (decoder->ended)
+                const int status = decoder->refill();
+                if (status < 0)
                 {
-                    break;
-                }
-                const int64_t tick = decoder->tick(decoder->player, decoder->carry, decoder->played);
-                if (tick == -2)
-                {
-                    decoder->refreshError(decoder->player);
-                    decoder->ended = true;
                     return -1;
                 }
-                if (tick < 0)
+                if (status > 0)
                 {
-                    decoder->ended = true;
                     break;
                 }
-                decoder->pending = tick;
                 continue;
             }
             int count = frames - done;
@@ -618,7 +709,7 @@ ADPLUG_DECODER_API int adplug_decoder_read(adplug_decoder_t * decoder, int16_t *
 
 ADPLUG_DECODER_API int64_t adplug_decoder_frames(adplug_decoder_t * decoder, int subsong)
 {
-    if (decoder == 0)
+    if (decoder == nullptr)
     {
         return -1;
     }
@@ -628,12 +719,11 @@ ADPLUG_DECODER_API int64_t adplug_decoder_frames(adplug_decoder_t * decoder, int
         return -1;
     }
     CSilentopl silent;
-    CPlayer * player = 0;
     try
     {
         bool truncated = false;
-        player = loadPlayer("/" + decoder->name, &silent, decoder->provider, truncated);
-        if (player == 0)
+        const std::unique_ptr<CPlayer> player = loadPlayer("/" + decoder->name, &silent, decoder->provider, truncated);
+        if (!player)
         {
             decoder->error = "cannot load the music again";
             return -1;
@@ -643,11 +733,10 @@ ADPLUG_DECODER_API int64_t adplug_decoder_frames(adplug_decoder_t * decoder, int
         int64_t total = 0;
         for (;;)
         {
-            const int64_t tick = decoder->tick(player, fraction, total);
+            const int64_t tick = decoder->tick(player.get(), fraction, total);
             if (tick == -2)
             {
-                decoder->refreshError(player);
-                delete player;
+                decoder->refreshError(player.get());
                 return -1;
             }
             if (tick < 0)
@@ -656,7 +745,6 @@ ADPLUG_DECODER_API int64_t adplug_decoder_frames(adplug_decoder_t * decoder, int
             }
             total += tick;
         }
-        delete player;
         return total;
     }
     catch (const std::exception & exception)
@@ -667,54 +755,22 @@ ADPLUG_DECODER_API int64_t adplug_decoder_frames(adplug_decoder_t * decoder, int
     {
         decoder->error = "cannot measure the subsong";
     }
-    delete player;
     return -1;
 }
 
 ADPLUG_DECODER_API const char * adplug_decoder_error(const adplug_decoder_t * decoder)
 {
-    return decoder == 0 ? "no decoder" : decoder->error.c_str();
+    return decoder == nullptr ? "no decoder" : decoder->error.c_str();
 }
 
 ADPLUG_DECODER_API void adplug_decoder_close(adplug_decoder_t * decoder)
 {
-    delete decoder;
+    delete decoder; // NOSONAR: the handle of the C API
 }
 
 ADPLUG_DECODER_API const char * adplug_decoder_extensions(void)
 {
-    static const std::string text = []() {
-        std::set<std::string> extensions;
-        for (const CPlayerDesc * desc : CAdPlug::players)
-        {
-            for (unsigned int i = 0; desc->get_extension(i) != nullptr; i++)
-            {
-                std::string extension(desc->get_extension(i));
-                if (!extension.empty() && extension[0] == '.')
-                {
-                    extension.erase(0, 1);
-                }
-                for (char & c : extension)
-                {
-                    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                }
-                if (!extension.empty())
-                {
-                    extensions.insert(extension);
-                }
-            }
-        }
-        std::string joined;
-        for (const std::string & extension : extensions)
-        {
-            if (!joined.empty())
-            {
-                joined += ' ';
-            }
-            joined += extension;
-        }
-        return joined;
-    }();
+    static const std::string text = joinExtensions();
     return text.c_str();
 }
 
