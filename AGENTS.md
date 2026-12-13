@@ -41,7 +41,7 @@ test data and messages. A request in another language is translated before anyth
 - Do not change the public C or Java API, the Maven coordinates, the classifiers or the native resource paths
   without updating `README.md`, the tests and the version (section 4). LionEngine depends on them.
 - Do not use `java.lang.foreign` or any API that Android lacks: the same classes run on Android (JNI only).
-  Main code targets Java 11 (`release` 11).
+  Main and test code target Java 21 (`release` 21).
 - Never commit secrets, signing keys or build output (`build*/`, `target/`, `natives/`).
 - Never claim a test was run if it was not; never skip tests to make a build pass.
 
@@ -78,9 +78,12 @@ Run, and report each command with its result:
 | Android build of one ABI (NDK needed) | see README, "Build" |
 | Exported symbols | `nm -D --defined-only build/libadplug.so` |
 
-Platforms you cannot build locally (macOS, Windows, Linux arm64) are built by CI on the pull request: check its
-result before merging (section 6 says when a macOS job that could not run may be left out). A MinGW cross build (`-DADPLUG_JNI=OFF -DCMAKE_SYSTEM_NAME=Windows` with the `x86_64-w64-mingw32-*-posix`
-compilers) checks that Windows compiles.
+Platforms you cannot build and test locally (macOS, Windows x64, x86 and arm64, Linux arm64) are built by CI on the
+pull request: check its result before merging (section 6 says when a macOS job that could not run may be left out).
+A MinGW cross build (`-DADPLUG_JNI=OFF -DCMAKE_SYSTEM_NAME=Windows` with the `x86_64-w64-mingw32-*-posix` or
+`i686-w64-mingw32-*-posix` compilers) checks that Windows x64 or x86 compiles. Linux x86 and arm32 cross builds
+(`i686-linux-gnu-*`, `arm-linux-gnueabihf-*`) run the C test under `qemu-user` when given
+`-DCMAKE_CROSSCOMPILING_EMULATOR` (README, "Build"); CI builds them in manylinux containers for a low glibc.
 
 ## 6. Commits and pull requests
 
@@ -98,6 +101,9 @@ compilers) checks that Windows compiles.
   merge without it and say so in a comment on the pull request; `package`, which needs `macos`, is then missing too.
   A `macos` job that ran and failed (compilation, test) is a failure to fix. The `Build` run of `main` builds macOS
   again and publishes the snapshot: re-run its `macos` job when it could not run either.
+- Windows ARM64: the same rule holds for the `windows` job of `windows-arm64` when GitHub has no `windows-11-arm`
+  runner (owner decision of 2026-12-13): not started 30 minutes after the other jobs ended, or ended without running
+  a build step. A job that ran and failed is a failure to fix; re-run it on `main` when it could not run there either.
 
 ## 7. End of task
 

@@ -11,8 +11,8 @@ on desktop and Android. It holds:
 - a C decoder API without any audio output and without file access
   ([`native/include/adplug_decoder.h`](native/include/adplug_decoder.h));
 - its JNI binding, the Java class `com.b3dgs.adplug.AdPlug`;
-- the build of the native library for Linux (x64, arm64), macOS (universal), Windows (x64) and Android
-  (arm64-v8a, armeabi-v7a, x86_64), published to Maven Central.
+- the build of the native library for Linux (x64, x86, arm64, arm32), macOS (universal), Windows (x64, x86, arm64)
+  and Android (arm64-v8a, armeabi-v7a, x86_64), published to Maven Central.
 
 It reads every format of AdPlug 2.4: LDS (LOUDNESS Sound System), D00 (EdLib), RAD, A2M, DRO, IMF, KSM, ROL, MUS,
 CMF, HSC, S3M, VGM and the others listed by `src/adplug.cpp` of AdPlug. It plays nothing itself: the caller sends
@@ -21,15 +21,23 @@ the PCM to its own audio output. [LionEngine](https://github.com/b3dgs/lionengin
 
 ## Use
 
-Maven coordinates: `com.b3dgs:adplug` (Java 11 or later), plus the native library of each target platform:
+Maven coordinates: `com.b3dgs:adplug` (Java 21 or later), plus the native library of each target platform:
 
-| Platform | Classifier |
-|---|---|
-| Linux x64 (glibc 2.28 or later) | `natives-linux` |
-| Linux arm64 (glibc 2.28 or later) | `natives-linux-arm64` |
-| macOS 11 or later (x64 and arm64) | `natives-macos` |
-| Windows x64 | `natives-windows` |
-| Android (API 26 or later) | `android`, type `aar` (holds the Java classes too) |
+| Platform | Classifier | Folder of the library in the JAR |
+|---|---|---|
+| Linux x64 (glibc 2.28 or later) | `natives-linux` | `linux-x64` |
+| Linux x86, 32-bit (glibc 2.28 or later) | `natives-linux-x86` | `linux-x86` |
+| Linux arm64 (glibc 2.28 or later) | `natives-linux-arm64` | `linux-arm64` |
+| Linux arm32, ARMv7 hard-float (glibc 2.31 or later) | `natives-linux-arm32` | `linux-arm32` |
+| macOS 11 or later (x64 and arm64) | `natives-macos` | `macos` |
+| Windows x64 | `natives-windows` | `windows-x64` |
+| Windows x86, 32-bit | `natives-windows-x86` | `windows-x86` |
+| Windows arm64 (links to the UCRT, part of Windows 10 and later) | `natives-windows-arm64` | `windows-arm64` |
+| Android (API 26 or later) | `android`, type `aar` (holds the Java classes too) | `jni/<abi>` of the AAR |
+
+The folder is chosen from `os.name` and `os.arch`: `amd64` and `x86_64` are x64; `x86`, `i386`, `i486`, `i586` and
+`i686` are x86; `aarch64` and `arm64` are arm64; `arm`, `arm32`, `armv7l` and `armhf` are arm32. The folders are
+under `com/b3dgs/adplug/natives/`.
 
 ```xml
 <dependency>
@@ -92,20 +100,40 @@ The C API is the same (`adplug_decoder_open`, `_play`, `_read`, `_frames`, `_clo
 
 ## Build
 
-Needs CMake 3.16, a C99 and C++11 compiler and a JDK (for `jni.h`); Maven 3.9 and JDK 17 or later for the Java part.
+Needs CMake 3.16, a C99 and C++11 compiler and a JDK (for `jni.h`); Maven 3.9 and JDK 21 or later for the Java part.
 
 ```sh
 scripts/build-native.sh natives/linux-x64                      # build/libadplug.so, runs the C test
 mvn -B verify                                                   # Java tests on build/libadplug.so
 ```
 
-- Options: `-DADPLUG_JNI=OFF` (C library only), `-DADPLUG_TESTS=OFF`.
+- Options: `-DADPLUG_JNI=OFF` (C library only), `-DADPLUG_TESTS=OFF`. A cross build runs the C test only when
+  `-DCMAKE_CROSSCOMPILING_EMULATOR` gives a way to run its programs, for example
+  `"-DCMAKE_CROSSCOMPILING_EMULATOR=qemu-arm;-L;/usr/arm-linux-gnueabihf"` with the `arm-linux-gnueabihf-gcc` and
+  `-g++` compilers, `-DCMAKE_SYSTEM_NAME=Linux` and `-DCMAKE_SYSTEM_PROCESSOR=armv7l`.
 - Android: add `-DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake -DANDROID_ABI=<abi>
   -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static`.
 - On macOS use `mvn -B verify -Pmacos`, on Windows `-Pwindows`, or give `-Dadplug.library=<path>`.
 - `mvn -B package -Pnatives -Dnatives.dir=<folder>` packages the natives JARs, the AAR and the native sources
-  from `<folder>/linux-x64/`, `linux-arm64/`, `macos/`, `windows-x64/` and `android/<abi>/`, as CI lays them out.
+  from `<folder>/linux-x64/`, `linux-x86/`, `linux-arm64/`, `linux-arm32/`, `macos/`, `windows-x64/`,
+  `windows-x86/`, `windows-arm64/` and `android/<abi>/`, as CI lays them out.
 - The C++ runtime is linked statically everywhere but macOS: the library needs only the C and math libraries.
+
+CI ([`.github/workflows/build.yml`](.github/workflows/build.yml)) builds each library with
+`scripts/build-native.sh`, which runs the C test in a process of the library's architecture:
+
+| Job | Platforms | Toolchain |
+|---|---|---|
+| `linux` | `linux-x64`, `linux-x86`, `linux-arm64` | manylinux_2_28 containers (AlmaLinux 8, glibc 2.28) on x64 and Arm64 runners |
+| `linux` | `linux-arm32` | manylinux_2_31 container (Ubuntu 20.04, glibc 2.31; no AlmaLinux image for 32-bit Arm) on an x64 runner under QEMU |
+| `macos` | `macos` | Xcode clang, universal x86_64 and arm64 |
+| `windows` | `windows-x64`, `windows-x86` | MSYS2 `MINGW64` and `MINGW32` (GCC), linked to `msvcrt.dll`, present on every Windows; MSYS2 has no CMake for `MINGW32`, so the CMake of the runner drives its GCC |
+| `windows` | `windows-arm64` | MSYS2 `CLANGARM64` (clang) on a Windows 11 Arm64 runner, linked to the UCRT: no MSYS2 environment links Arm64 code to `msvcrt.dll` |
+| `android` | `android/<abi>` | Android NDK, API 26 |
+
+The `windows` job also runs the Java tests on each Windows library with a JDK 21 of the same architecture (Liberica
+for x86, the one JDK 21 built for 32-bit Windows); `package` runs them on the Linux x64 library. The 32-bit Windows
+library exports its JNI functions without the `@<size>` suffix of `__stdcall` (`-Wl,--kill-at`).
 
 The test music (`src/test/resources/com/b3dgs/adplug`) is written by `tools/make-test-tunes.py` from OPL register
 values of this project: no third-party music file is part of the repository.

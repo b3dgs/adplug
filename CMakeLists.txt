@@ -136,6 +136,10 @@ if(WIN32)
   # adplug.dll, without the lib prefix of MinGW, and without a dependency on the MinGW runtime DLLs.
   set_target_properties(adplug PROPERTIES PREFIX "")
   target_link_options(adplug PRIVATE -static-libgcc -static-libstdc++ -static)
+  if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+    # 32-bit x86: the JNI functions are __stdcall; export them as Java_..., without the @<size> suffix MinGW adds.
+    target_link_options(adplug PRIVATE "-Wl,--kill-at")
+  endif()
 elseif(ANDROID)
   # The C++ runtime is linked statically by ANDROID_STL=c++_static (the default of the NDK toolchain).
   # 16 KB pages, required by Android 15 and later on 64-bit devices.
@@ -168,7 +172,8 @@ endif()
 # Tests
 # ---------------------------------------------------------------------------------------------------
 
-if(ADPLUG_TESTS AND NOT CMAKE_CROSSCOMPILING)
+# A cross build runs its test through CMAKE_CROSSCOMPILING_EMULATOR when one is given (qemu-arm, wine, ...).
+if(ADPLUG_TESTS AND (NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR))
   enable_testing()
   add_executable(adplug_decoder_test native/test/adplug_decoder_test.c)
   target_link_libraries(adplug_decoder_test PRIVATE adplug_decoder_static)
