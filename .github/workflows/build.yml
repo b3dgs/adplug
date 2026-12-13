@@ -18,6 +18,7 @@ permissions:
 jobs:
   linux:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - platform: linux-x64
@@ -36,11 +37,13 @@ jobs:
             docker-platform: linux/arm64
             glibc: '2.28'
           - platform: linux-arm32
-            runner: ubuntu-24.04-arm
-            # No AlmaLinux 8 image for 32-bit Arm: manylinux_2_31 is Ubuntu 20.04 (armv7-a, hard-float).
+            # No 32-bit Arm runner: the armv7l container (ARMv7, hard-float) runs on x64 under QEMU. No AlmaLinux 8
+            # image exists for 32-bit Arm: manylinux_2_31 is Ubuntu 20.04.
+            runner: ubuntu-24.04
             image: quay.io/pypa/manylinux_2_31_armv7l
             docker-platform: linux/arm/v7
             glibc: '2.31'
+            qemu: true
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
@@ -49,21 +52,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Check whether the runner runs 32-bit Arm code
-        id: arm32
-        if: matrix.platform == 'linux-arm32'
-        run: |
-          if linux32 uname -m 2>/dev/null | grep -q '^armv'; then
-            echo "Native 32-bit Arm execution"
-            echo "native=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No native 32-bit Arm execution: QEMU emulates it"
-            echo "native=false" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: docker/setup-qemu-action@v4
-        if: matrix.platform == 'linux-arm32' && steps.arm32.outputs.native != 'true'
-        with:
-          platforms: arm
+      - name: QEMU
+        if: matrix.qemu
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends qemu-user-static
       - name: Build and test (glibc ${{ matrix.glibc }})
         run: >
           docker run --rm --platform ${{ matrix.docker-platform }} -v "$PWD:/w" -v "$JAVA_HOME:/jdk:ro"
@@ -94,6 +85,7 @@ jobs:
 
   windows:
     strategy:
+      fail-fast: false
       matrix:
         include:
           # MINGW64 and MINGW32 link to msvcrt.dll, present on every Windows; UCRT64 would need Windows 10 or later.
@@ -107,7 +99,9 @@ jobs:
           - platform: windows-x86
             runner: windows-latest
             msystem: MINGW32
-            packages: mingw-w64-i686-gcc mingw-w64-i686-cmake mingw-w64-i686-ninja
+            # MSYS2 no longer builds CMake for MINGW32: the CMake of the runner drives its GCC.
+            packages: mingw-w64-i686-gcc mingw-w64-i686-ninja
+            cmake-path: /c/Program Files/CMake/bin
             # Liberica is the JDK 21 built for 32-bit Windows.
             java-distribution: liberica
             java-architecture: x86
@@ -140,15 +134,16 @@ jobs:
           update: true
           install: ${{ matrix.packages }}
       - name: Build and test (static, no MinGW runtime DLL)
-        run: >
-          scripts/build-native.sh natives/${{ matrix.platform }} -G Ninja "-DJAVA_HOME=$(cygpath -m "$JAVA_HOME")"
-          ${{ matrix.cmake-args }}
+        run: |
+          if [ -n "${{ matrix.cmake-path }}" ]; then export PATH="$PATH:${{ matrix.cmake-path }}"; fi
+          scripts/build-native.sh natives/${{ matrix.platform }} -G Ninja \
+            "-DCMAKE_PREFIX_PATH=$(cygpath -m "$MINGW_PREFIX")" "-DJAVA_HOME=$(cygpath -m "$JAVA_HOME")" \
+            ${{ matrix.cmake-args }}
       - name: Dependencies
         run: ${{ matrix.objdump }} -p natives/${{ matrix.platform }}/adplug.dll | grep "DLL Name"
-      # The windows profile of pom.xml loads build/adplug.dll, the library just built.
-      - name: Java tests on this library (a JVM of the same architecture)
+      - name: Java tests on the library (${{ matrix.java-architecture }} JVM)
         shell: pwsh
-        run: mvn -B verify
+        run: mvn -B verify "-Dadplug.library=${{ github.workspace }}\natives\${{ matrix.platform }}\adplug.dll"
       - uses: actions/upload-artifact@v7
         with:
           name: natives-${{ matrix.platform }}

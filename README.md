@@ -125,9 +125,9 @@ CI ([`.github/workflows/build.yml`](.github/workflows/build.yml)) builds each li
 | Job | Platforms | Toolchain |
 |---|---|---|
 | `linux` | `linux-x64`, `linux-x86`, `linux-arm64` | manylinux_2_28 containers (AlmaLinux 8, glibc 2.28) on x64 and Arm64 runners |
-| `linux` | `linux-arm32` | manylinux_2_31 container (Ubuntu 20.04, glibc 2.31; no AlmaLinux image for 32-bit Arm) on an Arm64 runner, natively when it runs 32-bit Arm code, else under QEMU |
+| `linux` | `linux-arm32` | manylinux_2_31 container (Ubuntu 20.04, glibc 2.31; no AlmaLinux image for 32-bit Arm) on an x64 runner under QEMU |
 | `macos` | `macos` | Xcode clang, universal x86_64 and arm64 |
-| `windows` | `windows-x64`, `windows-x86` | MSYS2 `MINGW64` and `MINGW32` (GCC), linked to `msvcrt.dll`, present on every Windows |
+| `windows` | `windows-x64`, `windows-x86` | MSYS2 `MINGW64` and `MINGW32` (GCC), linked to `msvcrt.dll`, present on every Windows; MSYS2 has no CMake for `MINGW32`, so the CMake of the runner drives its GCC |
 | `windows` | `windows-arm64` | MSYS2 `CLANGARM64` (clang) on a Windows 11 Arm64 runner, linked to the UCRT: no MSYS2 environment links Arm64 code to `msvcrt.dll` |
 | `android` | `android/<abi>` | Android NDK, API 26 |
 
