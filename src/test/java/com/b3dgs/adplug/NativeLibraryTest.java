@@ -45,6 +45,24 @@ final class NativeLibraryTest
         assertEquals("macos", NativeLibrary.platform("Mac OS X", "x86_64"));
         assertEquals("windows-x64", NativeLibrary.platform("Windows 11", "amd64"));
         assertEquals("windows-arm64", NativeLibrary.platform("Windows 11", "aarch64"));
+        assertEquals("windows-arm64", NativeLibrary.platform("Windows 11", "arm64"));
+    }
+
+    /**
+     * Test the folder of each 32-bit system, for every {@code os.arch} value of its JVMs.
+     */
+    @Test
+    void testPlatform32()
+    {
+        for (final String arch : new String[] {"x86", "i386", "i486", "i586", "i686"})
+        {
+            assertEquals("windows-x86", NativeLibrary.platform("Windows 10", arch), arch);
+            assertEquals("linux-x86", NativeLibrary.platform("Linux", arch), arch);
+        }
+        for (final String arch : new String[] {"arm", "arm32", "armv7l", "armhf"})
+        {
+            assertEquals("linux-arm32", NativeLibrary.platform("Linux", arch), arch);
+        }
     }
 
     /**
@@ -53,8 +71,9 @@ final class NativeLibraryTest
     @Test
     void testPlatformUnsupported()
     {
-        assertNull(NativeLibrary.platform("Linux", "x86"));
-        assertNull(NativeLibrary.platform("Windows 10", "x86"));
+        assertNull(NativeLibrary.platform("Linux", "riscv64"));
+        assertNull(NativeLibrary.platform("Linux", "ppc64le"));
+        assertNull(NativeLibrary.platform("Mac OS X", "x86"));
         assertNull(NativeLibrary.platform("FreeBSD", "amd64"));
     }
 
@@ -69,6 +88,9 @@ final class NativeLibraryTest
         assertEquals("macos", NativeLibrary.classifier("macos"));
         assertEquals("windows", NativeLibrary.classifier("windows-x64"));
         assertEquals("windows-arm64", NativeLibrary.classifier("windows-arm64"));
+        assertEquals("windows-x86", NativeLibrary.classifier("windows-x86"));
+        assertEquals("linux-arm32", NativeLibrary.classifier("linux-arm32"));
+        assertEquals("linux-x86", NativeLibrary.classifier("linux-x86"));
     }
 
     /**

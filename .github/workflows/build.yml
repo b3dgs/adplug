@@ -23,14 +23,51 @@ jobs:
           - platform: linux-x64
             runner: ubuntu-24.04
             image: quay.io/pypa/manylinux_2_28_x86_64
+            docker-platform: linux/amd64
+            glibc: '2.28'
+          - platform: linux-x86
+            runner: ubuntu-24.04
+            image: quay.io/pypa/manylinux_2_28_i686
+            docker-platform: linux/386
+            glibc: '2.28'
           - platform: linux-arm64
             runner: ubuntu-24.04-arm
             image: quay.io/pypa/manylinux_2_28_aarch64
+            docker-platform: linux/arm64
+            glibc: '2.28'
+          - platform: linux-arm32
+            runner: ubuntu-24.04-arm
+            # No AlmaLinux 8 image for 32-bit Arm: manylinux_2_31 is Ubuntu 20.04 (armv7-a, hard-float).
+            image: quay.io/pypa/manylinux_2_31_armv7l
+            docker-platform: linux/arm/v7
+            glibc: '2.31'
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
-      - name: Build and test (glibc 2.28)
-        run: docker run --rm -v "$PWD:/w" -w /w ${{ matrix.image }} scripts/build-linux-container.sh natives/${{ matrix.platform }}
+      # A JDK for jni.h only, mounted in the container: jni.h is the same for every architecture of Linux.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Check whether the runner runs 32-bit Arm code
+        id: arm32
+        if: matrix.platform == 'linux-arm32'
+        run: |
+          if linux32 uname -m 2>/dev/null | grep -q '^armv'; then
+            echo "Native 32-bit Arm execution"
+            echo "native=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No native 32-bit Arm execution: QEMU emulates it"
+            echo "native=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: docker/setup-qemu-action@v4
+        if: matrix.platform == 'linux-arm32' && steps.arm32.outputs.native != 'true'
+        with:
+          platforms: arm
+      - name: Build and test (glibc ${{ matrix.glibc }})
+        run: >
+          docker run --rm --platform ${{ matrix.docker-platform }} -v "$PWD:/w" -v "$JAVA_HOME:/jdk:ro"
+          -e JAVA_HOME=/jdk -w /w ${{ matrix.image }} scripts/build-linux-container.sh natives/${{ matrix.platform }}
       - uses: actions/upload-artifact@v7
         with:
           name: natives-${{ matrix.platform }}
@@ -56,7 +93,35 @@ jobs:
           if-no-files-found: error
 
   windows:
-    runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          # MINGW64 and MINGW32 link to msvcrt.dll, present on every Windows; UCRT64 would need Windows 10 or later.
+          - platform: windows-x64
+            runner: windows-latest
+            msystem: MINGW64
+            packages: mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja
+            java-distribution: temurin
+            java-architecture: x64
+            objdump: objdump
+          - platform: windows-x86
+            runner: windows-latest
+            msystem: MINGW32
+            packages: mingw-w64-i686-gcc mingw-w64-i686-cmake mingw-w64-i686-ninja
+            # Liberica is the JDK 21 built for 32-bit Windows.
+            java-distribution: liberica
+            java-architecture: x86
+            objdump: objdump
+          # No msvcrt toolchain for Arm64: CLANGARM64 links to the UCRT, part of every Windows on Arm.
+          - platform: windows-arm64
+            runner: windows-11-arm
+            msystem: CLANGARM64
+            packages: mingw-w64-clang-aarch64-clang mingw-w64-clang-aarch64-cmake mingw-w64-clang-aarch64-ninja
+            java-distribution: temurin
+            java-architecture: aarch64
+            objdump: llvm-objdump
+            cmake-args: -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+    runs-on: ${{ matrix.runner }}
     defaults:
       run:
         shell: msys2 {0}
@@ -64,23 +129,30 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
         with:
-          distribution: temurin
+          distribution: ${{ matrix.java-distribution }}
           java-version: '21'
+          architecture: ${{ matrix.java-architecture }}
+          cache: maven
       - uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
-          # MINGW64 links to msvcrt.dll, present on every Windows; UCRT64 would need Windows 10 or later.
-          suppress-deprecation-warnings: msystem-mingw64
+          msystem: ${{ matrix.msystem }}
+          suppress-deprecation-warnings: msystem-mingw64 msystem-mingw32
           update: true
-          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja
+          install: ${{ matrix.packages }}
       - name: Build and test (static, no MinGW runtime DLL)
-        run: scripts/build-native.sh natives/windows-x64 -G Ninja "-DJAVA_HOME=$(cygpath -m "$JAVA_HOME")"
+        run: >
+          scripts/build-native.sh natives/${{ matrix.platform }} -G Ninja "-DJAVA_HOME=$(cygpath -m "$JAVA_HOME")"
+          ${{ matrix.cmake-args }}
       - name: Dependencies
-        run: objdump -p natives/windows-x64/adplug.dll | grep "DLL Name"
+        run: ${{ matrix.objdump }} -p natives/${{ matrix.platform }}/adplug.dll | grep "DLL Name"
+      # The windows profile of pom.xml loads build/adplug.dll, the library just built.
+      - name: Java tests on this library (a JVM of the same architecture)
+        shell: pwsh
+        run: mvn -B verify
       - uses: actions/upload-artifact@v7
         with:
-          name: natives-windows-x64
-          path: natives/windows-x64
+          name: natives-${{ matrix.platform }}
+          path: natives/${{ matrix.platform }}
           if-no-files-found: error
 
   android:
@@ -116,7 +188,7 @@ jobs:
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: '25'
+          java-version: '21'
           cache: maven
           server-id: sonatype-central
           server-username-env-var: MAVEN_USERNAME
@@ -134,7 +206,7 @@ jobs:
       - name: Lay out the natives
         run: |
           mkdir -p natives/android
-          for p in linux-x64 linux-arm64 macos windows-x64; do
+          for p in linux-x64 linux-x86 linux-arm64 linux-arm32 macos windows-x64 windows-x86 windows-arm64; do
             mv "natives-download/natives-$p" "natives/$p"
           done
           for a in natives-download/natives-android-*; do
