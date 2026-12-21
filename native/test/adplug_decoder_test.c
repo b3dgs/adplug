@@ -145,6 +145,76 @@ static void test_dro(const char * folder, int emulator)
     adplug_decoder_close(decoder);
 }
 
+/*
+ * Reads the current subsong to its end by reads of a number of frames: a checksum of its PCM, and in *onset
+ * the first frame that is not near silence (-1 if none).
+ */
+static unsigned long read_by(adplug_decoder_t * decoder, int chunk, long long * onset)
+{
+    static int16_t pcm[CHUNK * ADPLUG_DECODER_CHANNELS];
+    unsigned long sum = 0;
+    long long frame = 0;
+    int read;
+    int i;
+
+    *onset = -1;
+    while ((read = adplug_decoder_read(decoder, pcm, chunk)) > 0)
+    {
+        for (i = 0; i < read; i++, frame++)
+        {
+            const int left = pcm[i * ADPLUG_DECODER_CHANNELS];
+            const int right = pcm[i * ADPLUG_DECODER_CHANNELS + 1];
+            if (*onset < 0 && (abs(left) > 64 || abs(right) > 64))
+            {
+                *onset = frame;
+            }
+            sum = (sum * 31 + (unsigned short) left) * 31 + (unsigned short) right;
+        }
+    }
+    CHECK(read == 0);
+    return sum;
+}
+
+/*
+ * The PCM does not depend on the size of the reads, and a note starts when the player writes it: within a
+ * millisecond of the start of the music for the first note of tone.dro, with both emulators.
+ */
+static void test_timing(const char * folder, int emulator)
+{
+    static const int chunks[] = {CHUNK, 1, 7, 512};
+    adplug_decoder_file_t file;
+    adplug_decoder_t * decoder;
+    char error[256];
+    unsigned long first = 0;
+    size_t i;
+
+    file.name = "tone.dro";
+    file.data = load(folder, "tone.dro", &file.size);
+    decoder = adplug_decoder_open(&file, 1, RATE, emulator, error, sizeof(error));
+    free((void *) file.data);
+    CHECK(decoder != NULL);
+    if (decoder == NULL)
+    {
+        fprintf(stderr, "%s\n", error);
+        return;
+    }
+    for (i = 0; i < sizeof(chunks) / sizeof(chunks[0]); i++)
+    {
+        long long onset;
+        unsigned long sum;
+
+        CHECK(adplug_decoder_play(decoder, 1) == 0);
+        sum = read_by(decoder, chunks[i], &onset);
+        if (i == 0)
+        {
+            first = sum;
+        }
+        CHECK(sum == first);
+        CHECK(onset >= 0 && onset < RATE / 1000);
+    }
+    adplug_decoder_close(decoder);
+}
+
 static void test_d00(const char * folder)
 {
     adplug_decoder_file_t file;
@@ -256,6 +326,8 @@ int main(int argc, char ** argv)
     CHECK(strchr(adplug_decoder_extensions(), '.') == NULL);
     test_dro(argv[1], ADPLUG_DECODER_EMULATOR_NUKED);
     test_dro(argv[1], ADPLUG_DECODER_EMULATOR_WOODY);
+    test_timing(argv[1], ADPLUG_DECODER_EMULATOR_NUKED);
+    test_timing(argv[1], ADPLUG_DECODER_EMULATOR_WOODY);
     test_d00(argv[1]);
     test_ksm(argv[1]);
     test_truncated(argv[1]);
