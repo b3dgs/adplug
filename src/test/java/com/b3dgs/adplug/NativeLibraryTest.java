@@ -74,6 +74,7 @@ final class NativeLibraryTest
         assertNull(NativeLibrary.platform("Linux", "riscv64"));
         assertNull(NativeLibrary.platform("Linux", "ppc64le"));
         assertNull(NativeLibrary.platform("Mac OS X", "x86"));
+        assertNull(NativeLibrary.platform("Windows 10", "arm"));
         assertNull(NativeLibrary.platform("FreeBSD", "amd64"));
     }
 
