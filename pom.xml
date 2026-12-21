@@ -282,7 +282,7 @@
                                         </zip>
                                         <zip destfile="${out}/${base}-native-sources.zip">
                                             <zipfileset dir="${project.basedir}" includes="CMakeLists.txt,VERSION,LICENSE,README.md"/>
-                                                                                        <zipfileset dir="${project.basedir}/native" prefix="native"/>
+                                            <zipfileset dir="${project.basedir}/native" prefix="native"/>
                                             <zipfileset dir="${project.basedir}/scripts" prefix="scripts"/>
                                             <zipfileset dir="${project.basedir}/third_party" prefix="third_party"/>
                                         </zip>

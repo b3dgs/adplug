@@ -48,6 +48,7 @@ final class NativeLibrary
     private static final String WINDOWS = "windows";
     private static final String X64 = "x64";
     private static final String ARM64 = "arm64";
+    private static final String ARM32 = "arm32";
     private static final int BUFFER_SIZE = 65536;
     private static final Object LOCK = new Object();
     private static boolean loaded;
@@ -111,7 +112,8 @@ final class NativeLibrary
         }
         else if (system.startsWith(WINDOWS))
         {
-            folder = WINDOWS + "-" + cpu;
+            // No library for Windows on 32-bit ARM.
+            folder = ARM32.equals(cpu) ? null : WINDOWS + "-" + cpu;
         }
         else
         {
@@ -135,7 +137,7 @@ final class NativeLibrary
             case "amd64", "x86_64" -> X64;
             case "x86", "i386", "i486", "i586", "i686" -> "x86";
             case "aarch64", ARM64 -> ARM64;
-            case "arm", "arm32", "armv7l", "armhf" -> "arm32";
+            case "arm", ARM32, "armv7l", "armhf" -> ARM32;
             default -> null;
         };
     }

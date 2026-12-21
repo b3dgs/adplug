@@ -40,7 +40,6 @@ extern "C" {
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <cctype>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -354,13 +353,9 @@ void addExtensions(const CPlayerDesc & desc, std::set<std::string> & extensions)
         {
             extension.erase(0, 1);
         }
-        for (char & c : extension)
-        {
-            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        }
         if (!extension.empty())
         {
-            extensions.insert(extension);
+            extensions.insert(lower(extension));
         }
     }
 }
@@ -395,11 +390,15 @@ int clampSubsongs(unsigned int subsongs)
     return subsongs > 0x7fffffffU ? 0x7fffffff : static_cast<int>(subsongs);
 }
 
-void copyError(const std::string & message, char * error, int size)
+/**
+ * Writes a message, followed by its detail, to the error buffer of the caller, cut to the size of the buffer.
+ * It allocates nothing: it is safe where an exception is being handled.
+ */
+void copyError(char * error, int size, const char * message, const char * detail = "") noexcept
 {
     if (error != nullptr && size > 0)
     {
-        std::snprintf(error, static_cast<size_t>(size), "%s", message.c_str());
+        std::snprintf(error, static_cast<size_t>(size), "%s%s", message, detail);
     }
 }
 
@@ -459,6 +458,23 @@ struct adplug_decoder
             frames = limit - done;
         }
         return frames;
+    }
+
+    /**
+     * Records the reason of a failed call: a message followed by its detail. It never throws: without memory
+     * for the text, the reason is left empty.
+     */
+    void fail(const char * message, const char * detail = "") noexcept
+    {
+        try
+        {
+            error = message;
+            error += detail;
+        }
+        catch (...)
+        {
+            error.clear();
+        }
     }
 
     void refreshError(CPlayer * target)
@@ -538,20 +554,20 @@ extern "C" {
 ADPLUG_DECODER_API adplug_decoder_t * adplug_decoder_open(const adplug_decoder_file_t * files, int count, int rate,
                                                           int emulator, char * error, int error_size)
 {
-    copyError("", error, error_size);
+    copyError(error, error_size, "");
     if (files == nullptr || count < 1 || count > ADPLUG_DECODER_MAX_FILES)
     {
-        copyError("files missing or more than 16", error, error_size);
+        copyError(error, error_size, "files missing or more than 16");
         return nullptr;
     }
     if (rate < ADPLUG_DECODER_RATE_MIN || rate > ADPLUG_DECODER_RATE_MAX)
     {
-        copyError("rate out of [8000, 96000]", error, error_size);
+        copyError(error, error_size, "rate out of [8000, 96000]");
         return nullptr;
     }
     if (emulator != ADPLUG_DECODER_EMULATOR_NUKED && emulator != ADPLUG_DECODER_EMULATOR_WOODY)
     {
-        copyError("unknown emulator", error, error_size);
+        copyError(error, error_size, "unknown emulator");
         return nullptr;
     }
     try
@@ -560,7 +576,7 @@ ADPLUG_DECODER_API adplug_decoder_t * adplug_decoder_open(const adplug_decoder_f
         const std::string refused = copyFiles(*decoder, files, count);
         if (!refused.empty())
         {
-            copyError(refused, error, error_size);
+            copyError(error, error_size, refused.c_str());
             return nullptr;
         }
         decoder->rate = rate;
@@ -580,27 +596,27 @@ ADPLUG_DECODER_API adplug_decoder_t * adplug_decoder_open(const adplug_decoder_f
         decoder->player = loadPlayer("/" + decoder->name, decoder->opl.get(), decoder->provider, truncated);
         if (!decoder->player)
         {
-            const std::string reason = truncated ? "music truncated, its player reads past the end of a file: "
-                                                 : "not a music AdPlug can play: ";
-            copyError(reason + decoder->name, error, error_size);
+            const char * reason = truncated ? "music truncated, its player reads past the end of a file: "
+                                            : "not a music AdPlug can play: ";
+            copyError(error, error_size, reason, decoder->name.c_str());
             return nullptr;
         }
         decoder->format = decoder->player->gettype();
         decoder->subsongs = clampSubsongs(decoder->player->getsubsongs());
         if (adplug_decoder_play(decoder.get(), 1) != 0)
         {
-            copyError(decoder->error, error, error_size);
+            copyError(error, error_size, decoder->error.c_str());
             return nullptr;
         }
         return decoder.release();
     }
     catch (const std::exception & exception)
     {
-        copyError(std::string("cannot open: ") + exception.what(), error, error_size);
+        copyError(error, error_size, "cannot open: ", exception.what());
     }
     catch (...)
     {
-        copyError("cannot open", error, error_size);
+        copyError(error, error_size, "cannot open");
     }
     return nullptr;
 }
@@ -633,7 +649,7 @@ ADPLUG_DECODER_API int adplug_decoder_play(adplug_decoder_t * decoder, int subso
     }
     if (subsong < 1 || subsong > decoder->subsongs)
     {
-        decoder->error = "subsong out of range";
+        decoder->fail("subsong out of range");
         return -1;
     }
     try
@@ -648,11 +664,11 @@ ADPLUG_DECODER_API int adplug_decoder_play(adplug_decoder_t * decoder, int subso
     }
     catch (const std::exception & exception)
     {
-        decoder->error = std::string("cannot start the subsong: ") + exception.what();
+        decoder->fail("cannot start the subsong: ", exception.what());
     }
     catch (...)
     {
-        decoder->error = "cannot start the subsong";
+        decoder->fail("cannot start the subsong");
     }
     decoder->ended = true;
     return -1;
@@ -696,11 +712,11 @@ ADPLUG_DECODER_API int adplug_decoder_read(adplug_decoder_t * decoder, int16_t *
     }
     catch (const std::exception & exception)
     {
-        decoder->error = std::string("emulation failed: ") + exception.what();
+        decoder->fail("emulation failed: ", exception.what());
     }
     catch (...)
     {
-        decoder->error = "emulation failed";
+        decoder->fail("emulation failed");
     }
     decoder->ended = true;
     decoder->pending = 0;
@@ -715,7 +731,7 @@ ADPLUG_DECODER_API int64_t adplug_decoder_frames(adplug_decoder_t * decoder, int
     }
     if (subsong < 1 || subsong > decoder->subsongs)
     {
-        decoder->error = "subsong out of range";
+        decoder->fail("subsong out of range");
         return -1;
     }
     CSilentopl silent;
@@ -725,7 +741,7 @@ ADPLUG_DECODER_API int64_t adplug_decoder_frames(adplug_decoder_t * decoder, int
         const std::unique_ptr<CPlayer> player = loadPlayer("/" + decoder->name, &silent, decoder->provider, truncated);
         if (!player)
         {
-            decoder->error = "cannot load the music again";
+            decoder->fail("cannot load the music again");
             return -1;
         }
         player->rewind(subsong - 1);
@@ -749,11 +765,11 @@ ADPLUG_DECODER_API int64_t adplug_decoder_frames(adplug_decoder_t * decoder, int
     }
     catch (const std::exception & exception)
     {
-        decoder->error = std::string("cannot measure the subsong: ") + exception.what();
+        decoder->fail("cannot measure the subsong: ", exception.what());
     }
     catch (...)
     {
-        decoder->error = "cannot measure the subsong";
+        decoder->fail("cannot measure the subsong");
     }
     return -1;
 }
@@ -770,8 +786,16 @@ ADPLUG_DECODER_API void adplug_decoder_close(adplug_decoder_t * decoder)
 
 ADPLUG_DECODER_API const char * adplug_decoder_extensions(void)
 {
-    static const std::string text = joinExtensions();
-    return text.c_str();
+    try
+    {
+        static const std::string text = joinExtensions();
+        return text.c_str();
+    }
+    catch (...)
+    {
+        // No memory for the list: built again by the next call.
+        return "";
+    }
 }
 
 ADPLUG_DECODER_API const char * adplug_decoder_version(void)
