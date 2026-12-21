@@ -333,9 +333,9 @@ private:
     {
         if (position == available)
         {
-            const uint64_t outputs = static_cast<uint64_t>(std::min(after, WOODY_BLOCK));
+            const auto outputs = static_cast<uint64_t>(std::min(after, WOODY_BLOCK));
             const uint64_t consumed = (phase + step * outputs) / WOODY_FRAME;
-            const int count = static_cast<int>(std::min<uint64_t>(std::max<uint64_t>(consumed, 1), WOODY_BLOCK));
+            const auto count = static_cast<int>(std::min<uint64_t>(std::max<uint64_t>(consumed, 1), WOODY_BLOCK));
             std::lock_guard<std::mutex> guard(emulatorLock());
             chip.adlib_getsample(&block[0], count);
             position = 0;
