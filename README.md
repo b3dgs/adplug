@@ -93,7 +93,8 @@ try (AdPlug music = AdPlug.open("music.lds", data, 44100))   // the name gives t
 - The first subsong is playing after opening. `play(subsong)` starts a subsong from its beginning.
 - `read` returns fewer frames than asked only at the end of the subsong, then 0: when its player reports the end of
   the song (most songs would then loop to their start, which is not played), or after `MAX_LENGTH`, 10 minutes.
-  It throws `IOException` on a player failure.
+  It throws `IOException` on a player failure, or when the music asks for a replay rate out of 0.01 to 49,716 Hz
+  (the rate of the chip; the fastest format, VGM, needs 44,100 Hz).
 - `getExtensions()` lists the extensions of the formats AdPlug plays (lowercase, without dot), for example to
   register one decoder per extension. A `.vgz` file is read only if it is not compressed: the library has no zlib.
 - `getFrames(subsong)` gives the length of one play in frames, by running the player without sound.
