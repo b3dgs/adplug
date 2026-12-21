@@ -59,9 +59,12 @@ under `com/b3dgs/adplug/natives/`.
 implementation 'com.b3dgs:adplug:2.0.0:android@aar'
 ```
 
-On desktop the library is extracted from the natives JAR once, to
-`${java.io.tmpdir}/b3dgs-adplug-<version>-<platform>/`. The system property `com.b3dgs.adplug.library` gives the
-path of a library to load instead. On Android the AAR puts it in the APK and `System.loadLibrary` loads it.
+On desktop the library comes from the natives JAR. On Linux and macOS it is written to a new folder of
+`${java.io.tmpdir}` that only the user can read, loaded, then deleted: that folder may be shared between users, and a
+folder of a known name could be prepared by another one. On Windows, where the temporary folder is the one of the user
+and a loaded library cannot be deleted, it is written once to `${java.io.tmpdir}/b3dgs-adplug-<version>-<platform>/` and
+kept. The system property `com.b3dgs.adplug.library` gives the path of a library to load instead. On Android the AAR
+puts it in the APK and `System.loadLibrary` loads it.
 
 ```java
 byte[] data = Files.readAllBytes(Path.of("music.lds"));
