@@ -35,6 +35,7 @@ extern "C" {
 #include <nukedopl.h>
 }
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -67,8 +68,11 @@ const double REFRESH_MIN = 0.01;
 /** Highest replay rate of a player in Hz accepted. */
 const double REFRESH_MAX = 1000000.0;
 
-/** Native frames Woody OPL renders at once. */
+/** Native frames Woody OPL renders at once, at most. */
 const int WOODY_BLOCK = 512;
+
+/** One native frame of Woody OPL in the unit of its resampling position: a fixed point number of 32 bits. */
+const uint64_t WOODY_FRAME = static_cast<uint64_t>(1) << 32;
 
 /**
  * Guards what the emulators share between instances: the tables Nuked OPL3 builds on its first reset,
@@ -258,11 +262,16 @@ private:
  * Woody OPL at the chip frequency, resampled linearly to the output rate. Woody keeps its tables, its
  * rate and its work buffers in globals: every instance runs at the same rate, and every call holds the
  * emulator lock.
+ *
+ * The chip never renders further than an update consumes: the registers a player writes between two updates
+ * are heard from the next output frame, as with Nuked OPL3, and not at the end of a block rendered before the
+ * write. The position between two native frames is an integer, so the frames rendered for an update are
+ * counted exactly, and the PCM does not depend on how the output is cut into updates.
  */
 class WoodyOpl final : public Copl
 {
 public:
-    explicit WoodyOpl(int rate) : step(static_cast<double>(OPL_RATE) / rate)
+    explicit WoodyOpl(int rate) : step(OPL_RATE * WOODY_FRAME / static_cast<uint64_t>(rate))
     {
         currType = TYPE_OPL3;
         init();
@@ -283,11 +292,11 @@ public:
         currChip = 0;
         position = 0;
         available = 0;
-        phase = 0.0;
+        phase = 0;
         previous.fill(0);
         current.fill(0);
         // The first output frame is the first native frame.
-        next();
+        next(0);
         previous[0] = current[0];
         previous[1] = current[1];
     }
@@ -296,16 +305,17 @@ public:
     {
         for (int i = 0; i < samples; i++)
         {
-            while (phase >= 1.0)
+            while (phase >= WOODY_FRAME)
             {
                 previous[0] = current[0];
                 previous[1] = current[1];
-                next();
-                phase -= 1.0;
+                next(samples - 1 - i);
+                phase -= WOODY_FRAME;
             }
+            const double fraction = static_cast<double>(phase) / static_cast<double>(WOODY_FRAME);
             for (int c = 0; c < 2; c++)
             {
-                const double value = previous[c] + (current[c] - previous[c]) * phase;
+                const double value = previous[c] + (current[c] - previous[c]) * fraction;
                 buffer[i * 2 + c] = static_cast<short>(std::floor(value + 0.5));
             }
             phase += step;
@@ -313,14 +323,23 @@ public:
     }
 
 private:
-    void next()
+    /**
+     * Moves to the next native frame. When the chip has to render it, it renders with it the frames the rest
+     * of the update consumes, a block at most.
+     *
+     * @param after the output frames of the update after the current one.
+     */
+    void next(int after)
     {
         if (position == available)
         {
+            const auto outputs = static_cast<uint64_t>(std::min(after, WOODY_BLOCK));
+            const uint64_t consumed = (phase + step * outputs) / WOODY_FRAME;
+            const auto count = static_cast<int>(std::min<uint64_t>(std::max<uint64_t>(consumed, 1), WOODY_BLOCK));
             std::lock_guard<std::mutex> guard(emulatorLock());
-            chip.adlib_getsample(&block[0], WOODY_BLOCK);
+            chip.adlib_getsample(&block[0], count);
             position = 0;
-            available = WOODY_BLOCK;
+            available = count;
         }
         current[0] = block[position * 2];
         current[1] = block[position * 2 + 1];
@@ -328,8 +347,10 @@ private:
     }
 
     OPLChipClass chip;
-    double step;
-    double phase = 0.0;
+    /** Native frames per output frame, in the unit of the position. */
+    const uint64_t step;
+    /** Position of the next output frame after the previous native frame. */
+    uint64_t phase = 0;
     std::vector<Bit16s> block = std::vector<Bit16s>(WOODY_BLOCK * 2);
     int position = 0;
     int available = 0;
