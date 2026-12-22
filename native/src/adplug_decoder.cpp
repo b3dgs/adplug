@@ -65,8 +65,12 @@ const int OPL_RATE = 49716;
 /** Lowest replay rate of a player in Hz accepted: one tick every 100 seconds. */
 const double REFRESH_MIN = 0.01;
 
-/** Highest replay rate of a player in Hz accepted. */
-const double REFRESH_MAX = 1000000.0;
+/**
+ * Highest replay rate of a player in Hz accepted: the frequency of the chip. The chip cannot play registers
+ * written more often than it gives samples, and no format needs more (the fastest is VGM, 44,100 Hz). A higher
+ * rate would only cost time: a music is played tick by tick, 10 minutes at most.
+ */
+const double REFRESH_MAX = OPL_RATE;
 
 /** Native frames Woody OPL renders at once, at most. */
 const int WOODY_BLOCK = 512;

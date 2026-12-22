@@ -291,6 +291,56 @@ static void test_truncated(const char * folder)
     free((void *) file.data);
 }
 
+/*
+ * A RdosPlay RAW music made here: its clock divider (the replay rate is 1,193,180 Hz over it), then two commands
+ * that wait 255 ticks each; the music ends with the second one, after 256 ticks.
+ */
+static adplug_decoder_t * open_raw(unsigned divider, unsigned char * data, size_t size)
+{
+    static const unsigned char wait[] = {0xFF, 0x00, 0xFF, 0x00};
+    adplug_decoder_file_t file;
+    char error[256];
+
+    memcpy(data, "RAWADATA", 8);
+    data[8] = (unsigned char) (divider & 0xFF);
+    data[9] = (unsigned char) (divider >> 8);
+    memcpy(data + 10, wait, sizeof(wait));
+    file.name = "wait.raw";
+    file.data = data;
+    file.size = (int) size;
+    return adplug_decoder_open(&file, 1, RATE, ADPLUG_DECODER_EMULATOR_NUKED, error, sizeof(error));
+}
+
+/* A replay rate above the frequency of the chip (49,716 Hz) is refused; the rate just below it plays. */
+static void test_replay_rate(void)
+{
+    unsigned char data[14];
+    int16_t pcm[2 * ADPLUG_DECODER_CHANNELS];
+    adplug_decoder_t * decoder;
+    unsigned long sum;
+    int peak;
+
+    /* 1,193,180 / 24 = 49,715.8 Hz: 256 ticks are 227 frames at 44,100 Hz. */
+    decoder = open_raw(24, data, sizeof(data));
+    CHECK(decoder != NULL);
+    if (decoder != NULL)
+    {
+        CHECK(adplug_decoder_frames(decoder, 1) == 227);
+        CHECK(read_all(decoder, &peak, &sum) == 227);
+        adplug_decoder_close(decoder);
+    }
+    /* 1,193,180 / 23 = 51,877 Hz. */
+    decoder = open_raw(23, data, sizeof(data));
+    CHECK(decoder != NULL);
+    if (decoder != NULL)
+    {
+        CHECK(adplug_decoder_frames(decoder, 1) == -1);
+        CHECK(strstr(adplug_decoder_error(decoder), "invalid replay rate") != NULL);
+        CHECK(adplug_decoder_read(decoder, pcm, 2) == -1);
+        adplug_decoder_close(decoder);
+    }
+}
+
 static void test_refused(void)
 {
     static const unsigned char garbage[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
@@ -331,6 +381,7 @@ int main(int argc, char ** argv)
     test_d00(argv[1]);
     test_ksm(argv[1]);
     test_truncated(argv[1]);
+    test_replay_rate();
     test_refused();
     if (failures > 0)
     {
